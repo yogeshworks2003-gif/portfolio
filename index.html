@@ -94,6 +94,8 @@ header nav a:hover{background:var(--panel2);color:var(--ink)}
 .clip{position:absolute;top:5px;bottom:5px;border-radius:6px;border:0;padding:0 8px 0 4px;text-align:left;font-size:12px;font-weight:600;color:#14121a;overflow:hidden;white-space:nowrap;display:flex;align-items:center;gap:7px}
 .clip img{height:100%;width:auto;aspect-ratio:1;object-fit:cover;border-radius:4px;flex:none;padding:4px 0}
 .clip span{overflow:hidden;text-overflow:ellipsis}
+.mon .shut{display:none}.mon.watching .shut{display:grid;place-items:center}.mon.watching .bigplay,.mon.watching .ov{display:none}
+.clip.live{animation:live 1.2s ease-in-out infinite}@keyframes live{50%{box-shadow:0 0 0 2px #fff inset,0 0 26px rgba(255,255,255,.55)}}
 .clip.on{box-shadow:0 0 0 2px #fff inset,0 0 18px rgba(255,255,255,.25)}
 .clip.cl{background:var(--panel2);color:var(--ink);border:1px dashed var(--line);justify-content:center;font-weight:500}
 .clip.cl.lit{border-color:var(--acc);color:var(--acc)}
@@ -217,6 +219,7 @@ footer{max-width:1400px;margin:0 auto;padding:20px max(2.5vw,16px) 30px;display:
       <div class="pic" id="pic"></div>
       <div class="ov"><span class="lbl" id="lbl"></span><span class="tc" id="tcO">00:00:00:00</span><div class="l3"><h2 id="mTitle"></h2><span id="mKind"></span></div></div>
       <button class="bigplay" id="watch" aria-label="Watch this video"><svg viewBox="0 0 10 10"><path d="M1 0l9 5-9 5z" fill="#16100e"/></svg></button>
+      <button class="shut" id="shut" aria-label="Stop video">×</button>
     </div>
     <div class="info">
       <div><div class="meta" id="mMeta"></div><p id="mDesc"></p></div>
@@ -230,7 +233,7 @@ footer{max-width:1400px;margin:0 auto;padding:20px max(2.5vw,16px) 30px;display:
       <button id="play" aria-label="Play"><svg viewBox="0 0 20 20" id="playIco"></svg></button>
       <button id="next" aria-label="Next clip"><svg viewBox="0 0 20 20"><path d="M14 3h2v14h-2zM3 3v14l10-7z" fill="currentColor"/></svg></button>
       <span class="tc big" id="tcBig">00:00:00:00</span>
-      <span class="hint">Space plays · ← → jump clips · drag the ruler to scrub</span>
+      <span class="hint">Play watches the clip under the playhead in the monitor · ← → switch clips · drag the ruler to scrub</span>
     </div>
     <div class="scroll" id="tlScroll"><div class="tracks" id="tracks"></div></div>
   </section>
@@ -445,28 +448,41 @@ $('#tracks').innerHTML =
   `<div class="row"><div class="hd"><i style="background:var(--ink2)"></i>A1 Clients</div><div class="lane">${clientRow}</div></div>` +
   `<div class="phd" id="phd"></div>`;
 
-/* monitor + playback */
+/* monitor + playback
+   One play state for the whole editor: the transport Play, the monitor's play button and Space all
+   play the clip under the playhead in the program monitor. Moving to another clip while playing
+   loads that clip's video. Before anyone touches it, the timeline runs a silent cover preview. */
 const EMBED = !/claude|anthropic/i.test(location.hostname) && location.protocol.startsWith('http');
-const phd = $('#phd'), screen = $('#screen'), sc = $('#tlScroll');
-let t = 0.2, playing = false, shown = -1, last = 0, follow = true;
+const phd = $('#phd'), screen = $('#screen'), sc = $('#tlScroll'), mon = $('.mon');
+let t = 0.2, preview = false, watching = false, shown = -1, last = 0, follow = true, loadT = 0;
 function placePH(){
   const lane = $('#ruler');
   const x = lane.offsetLeft + lane.clientWidth * t / TOTAL;
   phd.style.left = (x - 1) + 'px';
-  if (playing && follow) { const v = sc.clientWidth, l = sc.scrollLeft; if (x < l + 130 || x > l + v - 80) sc.scrollLeft = x - v * .3; }
+  if ((preview || watching) && follow) { const v = sc.clientWidth, l = sc.scrollLeft; if (x < l + 130 || x > l + v - 80) sc.scrollLeft = x - v * .3; }
 }
-function closeEmbed(){ screen.querySelector('iframe')?.remove(); screen.querySelector('.shut')?.remove(); }
+function loadVideo(){
+  const p = clips[shown].p;
+  screen.querySelector('iframe')?.remove();
+  screen.insertAdjacentHTML('beforeend', `<iframe src="${esc(p.embed)}" allow="autoplay; fullscreen" allowfullscreen title="${esc(p.title)}"></iframe>`);
+}
 function show(i){
-  if (i === shown) return; shown = i; closeEmbed();
+  if (i === shown) return; shown = i;
   const p = clips[i].p;
   $('#pic').outerHTML = picture(p, 'kb').replace('class="pic"', 'class="pic" id="pic"');
   $('#lbl').textContent = TRK[p.t][0]; $('#lbl').style.background = TRK[p.t][1];
   $('#mTitle').textContent = p.title; $('#mKind').textContent = fmt(p);
   $('#mMeta').textContent = `${TRK[p.t][0]} · ${p.client}`;
-  $('#mDesc').textContent = EMBED ? 'Press the play button to watch it here.' : 'Press play to open the full video in Google Drive.';
   $('#mLink').href = p.link;
   document.querySelectorAll('.clip[data-i]').forEach(b => b.classList.toggle('on', +b.dataset.i === i));
   document.querySelectorAll('.clip.cl').forEach(b => b.classList.toggle('lit', p.client.includes(b.dataset.c.split(' ')[0])));
+  if (watching) { clearTimeout(loadT); loadT = setTimeout(loadVideo, drag ? 350 : 0); }
+  icons();
+}
+function status(){
+  $('#mDesc').textContent = !EMBED ? 'Press play to open the full video in Google Drive.'
+    : watching ? 'Now playing in the monitor. Pick another clip or use ← → to switch videos.'
+    : 'Press play on the timeline or the monitor to watch it here.';
 }
 function render(){
   const i = Math.min(clips.length - 1, Math.floor(t / LEN));
@@ -475,35 +491,44 @@ function render(){
   placePH();
 }
 function seek(sec){ t = Math.max(0, Math.min(TOTAL - .01, sec)); render(); }
-const PLAY = '<path d="M5 3l12 7-12 7z" fill="currentColor"/>', PAUSE = '<path d="M5 3h4v14H5zM11 3h4v14h-4z" fill="currentColor"/>';
-function setPlay(on){
-  playing = on; $('#playIco').innerHTML = on ? PAUSE : PLAY;
-  $('#play').setAttribute('aria-label', on ? 'Pause' : 'Play');
-  screen.classList.toggle('paused', !on);
-  if (on) { closeEmbed(); follow = true; last = performance.now(); requestAnimationFrame(loop); }
+const PLAY = '<path d="M5 3l12 7-12 7z" fill="currentColor"/>', STOP = '<path d="M5 3h4v14H5zM11 3h4v14h-4z" fill="currentColor"/>';
+function icons(){
+  $('#playIco').innerHTML = watching ? STOP : PLAY;
+  $('#play').setAttribute('aria-label', watching ? 'Stop video' : 'Play video in the monitor');
+  mon.classList.toggle('watching', watching);
+  screen.classList.toggle('paused', !preview);
+  document.querySelectorAll('.clip[data-i]').forEach(b => b.classList.toggle('live', watching && +b.dataset.i === shown));
+  status();
 }
+function stopPreview(){ if (!preview) return; preview = false; icons(); }
+function startPreview(){ preview = true; follow = true; last = performance.now(); icons(); requestAnimationFrame(loop); }
 function loop(now){
-  if (!playing) return;
+  if (!preview) return;
   t += (now - last) / 1000; last = now;
   if (t >= TOTAL) t = 0;
   render(); requestAnimationFrame(loop);
 }
-const go = i => { seek(clips[Math.max(0, Math.min(clips.length-1, i))].s + .01); };
-$('#play').onclick = () => setPlay(!playing);
+function watch(){
+  stopPreview();
+  if (!EMBED) { $('#mLink').click(); return; }
+  closeV?.();
+  t = clips[shown].s + .01; render();
+  watching = true; follow = true; loadVideo(); icons();
+}
+function unwatch(){ watching = false; clearTimeout(loadT); screen.querySelector('iframe')?.remove(); icons(); }
+const toggle = () => watching ? unwatch() : watch();
+const go = i => { stopPreview(); seek(clips[Math.max(0, Math.min(clips.length-1, i))].s + .01); };
+$('#play').onclick = toggle;
+$('#watch').onclick = toggle;
+$('#shut').onclick = unwatch;
 $('#prev').onclick = () => go(t - clips[shown].s > 1.5 ? shown : shown - 1);
 $('#next').onclick = () => go(shown + 1);
-$('#watch').onclick = () => {
-  const p = clips[shown].p;
-  if (!EMBED) { setPlay(false); $('#mLink').click(); return; }
-  setPlay(false);
-  screen.insertAdjacentHTML('beforeend', `<iframe src="${esc(p.embed)}" allow="autoplay; fullscreen" allowfullscreen title="${esc(p.title)}"></iframe><button class="shut" aria-label="Close video">×</button>`);
-  screen.querySelector('.shut').onclick = closeEmbed;
-};
 
 /* scrub */
 const timeAt = x => { const r = $('#ruler').getBoundingClientRect(); return (x - r.left) / r.width * TOTAL; };
 let drag = false;
 $('#tracks').addEventListener('pointerdown', e => {
+  stopPreview();
   const b = e.target.closest('.clip[data-i]');
   if (b) { go(+b.dataset.i); return; }
   const lane = e.target.closest('.lane'); if (!lane) return;
@@ -511,11 +536,11 @@ $('#tracks').addEventListener('pointerdown', e => {
 });
 $('#tracks').addEventListener('pointermove', e => { if (drag) seek(timeAt(e.clientX)); });
 addEventListener('pointerup', () => { drag = false; });
-sc.addEventListener('wheel', () => { follow = false; }, {passive:true});
+sc.addEventListener('wheel', () => { follow = false; stopPreview(); }, {passive:true});
 sc.addEventListener('touchstart', () => { follow = false; }, {passive:true});
 document.addEventListener('keydown', e => {
   if (e.target.closest('input,textarea,select')) return;
-  if (e.code === 'Space' && !e.target.closest('button,a')) { e.preventDefault(); setPlay(!playing); }
+  if (e.code === 'Space' && !e.target.closest('button,a')) { e.preventDefault(); toggle(); }
   if (e.key === 'ArrowRight') go(shown + 1);
   if (e.key === 'ArrowLeft') go(shown - 1);
 });
@@ -531,7 +556,7 @@ function renderBin(){
     .map(([p,i]) => `<button class="card" data-i="${i}"><div class="t">${picture(p)}<span class="tag" style="background:${TRK[p.t][1]}">${TRK[p.t][0]}</span><span class="fmt">${fmt(p)}</span></div><h3>${esc(p.title)}</h3><p>${esc(p.client)}</p></button>`).join('');
 }
 $('#tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; tab = b.dataset.k; try { localStorage.setItem('yg-tab', tab); } catch(err){} renderBin(); });
-$('#grid').addEventListener('click', e => { const b = e.target.closest('.card'); if (!b) return; setPlay(false); go(+b.dataset.i); $('#edit').scrollIntoView(); const x = $('#ruler').offsetLeft + $('#ruler').clientWidth * t / TOTAL; sc.scrollLeft = x - sc.clientWidth * .3; });
+$('#grid').addEventListener('click', e => { const b = e.target.closest('.card'); if (!b) return; go(+b.dataset.i); $('#edit').scrollIntoView(); const x = $('#ruler').offsetLeft + $('#ruler').clientWidth * t / TOTAL; sc.scrollLeft = x - sc.clientWidth * .3; });
 renderBin();
 
 /* on set */
@@ -553,7 +578,7 @@ $('#btsRow').innerHTML = shoots.map((p,i) => [p,i]).filter(([p]) => p.kind === '
 document.querySelectorAll('.strip').forEach(r => r.addEventListener('click', e => { const b = e.target.closest('.shot'); if (b) { shot(+b.dataset.s); $('#vf').scrollIntoView({block:'center'}); } }));
 $('#vWatch').onclick = () => {
   if (!EMBED) { $('#vLink').click(); return; }
-  setPlay(false);
+  stopPreview(); unwatch();
   $('#vf').insertAdjacentHTML('beforeend', `<iframe src="${esc(cur.embed)}" allow="autoplay; fullscreen" allowfullscreen title="${esc(cur.title)}"></iframe><button class="shut" aria-label="Close video">×</button>`);
   $('#vf').querySelector('.shut').onclick = closeV;
 };
@@ -562,7 +587,7 @@ const vt0 = performance.now();
 setInterval(() => { const f = Math.floor((performance.now() - vt0) / 1000 * FPS), z = n => String(n).padStart(2,'0'); $('#vtc').textContent = `00:${z(Math.floor(f/(FPS*60))%60)}:${z(Math.floor(f/FPS)%60)}:${z(f%FPS)}`; }, 1000 / FPS);
 
 render();
-setPlay(!matchMedia('(prefers-reduced-motion: reduce)').matches);
+if (!matchMedia('(prefers-reduced-motion: reduce)').matches) startPreview(); else icons();
 
 /* export form */
 $('#form').addEventListener('submit', e => {
